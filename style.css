@@ -16,6 +16,20 @@ body {
 }
 
 .wrapper {
+  display: flex;
+  flex-direction: column;
+}
+
+.game-title {
+  text-align: center;
+  font-size: 32px;
+  font-weight: 800;
+  letter-spacing: 8px;
+  color: #ffd700;
+  margin-bottom: 16px;
+}
+
+.game-area {
   position: relative;
 }
 
