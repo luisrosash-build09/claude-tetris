@@ -16,6 +16,21 @@ body {
 }
 
 .wrapper {
+  display: flex;
+  flex-direction: column;
+}
+
+.game-title {
+  text-align: center;
+  font-size: 32px;
+  font-weight: 800;
+  letter-spacing: 8px;
+  color: #7aa2f7;
+  margin-bottom: 16px;
+}
+
+/* Contenedor del juego: el overlay cubre solo esta zona, no el título */
+.game-area {
   position: relative;
 }
 
