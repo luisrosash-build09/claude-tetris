@@ -244,6 +244,7 @@ function togglePause() {
 }
 
 function loop(ts) {
+  if (gameOver || paused) return;
   const dt = ts - lastTime;
   lastTime = ts;
   dropAccum += dt;
@@ -253,6 +254,11 @@ function loop(ts) {
       current.y++;
     } else {
       lockPiece();
+      // endGame() ran inside this frame, so cancelAnimationFrame couldn't stop it: don't reschedule.
+      if (gameOver) {
+        draw();
+        return;
+      }
     }
   }
   draw();
