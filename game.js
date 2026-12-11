@@ -14,6 +14,11 @@ const COLORS = [
   '#7e57c2', // J - deep purple
   '#ffb74d', // L - orange
   '#cfd8dc', // 8 - wildcard (tinted blocks)
+  '#f06292', // 9 - plus pentomino
+  '#4db6ac', // 10 - U pentomino
+  '#aed581', // 11 - Y pentomino
+  '#fff176', // 12 - single block (Tetris reward)
+  '#ff8a65', // 13 - hollow 3x3 ring (challenge)
 ];
 
 const PIECES = [
@@ -26,6 +31,18 @@ const PIECES = [
   [[6,0,0],[6,6,6],[0,0,0]],                  // J
   [[0,0,7],[7,7,7],[0,0,0]],                  // L
 ];
+
+// Special pieces (indices 9-13 in COLORS). Pentominoes/ring appear occasionally; the single is a Tetris reward.
+const SPECIAL_PIECES = {
+  9:  [[0,9,0],[9,9,9],[0,9,0]],                      // + (plus)
+  10: [[10,0,10],[10,10,10],[0,0,0]],                 // U
+  11: [[0,11,0,0],[11,11,11,11],[0,0,0,0],[0,0,0,0]], // Y
+  12: [[12]],                                         // 1x1 single
+  13: [[13,13,13],[13,0,13],[13,13,13]],              // hollow 3x3
+};
+const SINGLE = 12;
+const RANDOM_SPECIALS = [9, 10, 11, 13];
+const SPECIAL_CHANCE = 0.12;
 
 const LINE_SCORES = [0, 100, 300, 500, 800];
 
@@ -59,13 +76,20 @@ const THEME_KEY = 'tetris-theme';
 let gridColor = '#22222e';
 
 let board, current, next, score, lines, level, paused, gameOver, lastTime, dropAccum, dropInterval, animId;
-let pendingPower, nextPowerAt, freezeLeft;
+let pendingPower, pendingSingle, nextPowerAt, freezeLeft;
 
 function createBoard() {
   return Array.from({ length: ROWS }, () => new Array(COLS).fill(0));
 }
 
+function makePiece(type) {
+  const shape = SPECIAL_PIECES[type].map(row => [...row]);
+  return { type, shape, x: Math.floor(COLS / 2) - Math.floor(shape[0].length / 2), y: 0 };
+}
+
 function randomPiece() {
+  if (Math.random() < SPECIAL_CHANCE)
+    return makePiece(RANDOM_SPECIALS[Math.floor(Math.random() * RANDOM_SPECIALS.length)]);
   const type = Math.floor(Math.random() * 7) + 1;
   const shape = PIECES[type].map(row => [...row]);
   return { type, shape, x: Math.floor(COLS / 2) - Math.floor(shape[0].length / 2), y: 0 };
@@ -116,7 +140,7 @@ function applyPowerup(p) {
     case 'tint': { // color under the piece (or most common) becomes wildcard
       let target = inBoard(y + 1, x) ? board[y + 1][x] : 0;
       if (!target || target === WILDCARD) {
-        const counts = new Array(WILDCARD + 1).fill(0);
+        const counts = new Array(COLORS.length).fill(0);
         for (const row of board) for (const v of row) if (v && v !== WILDCARD) counts[v]++;
         const max = Math.max(...counts);
         target = max ? counts.indexOf(max) : 0;
@@ -205,6 +229,7 @@ function clearLines() {
     score += (LINE_SCORES[cleared] || 0) * level;
     level = Math.floor(lines / 10) + 1;
     dropInterval = Math.max(100, 1000 - (level - 1) * 90);
+    if (cleared >= 4) pendingSingle = true; // Tetris reward
     if (lines >= nextPowerAt) {
       pendingPower = true;
       nextPowerAt = (Math.floor(lines / POWERUP_EVERY) + 1) * POWERUP_EVERY;
@@ -245,8 +270,15 @@ function lockPiece() {
 
 function spawn() {
   current = next;
-  next = pendingPower ? powerPiece() : randomPiece();
-  pendingPower = false;
+  if (pendingPower) {
+    next = powerPiece();
+    pendingPower = false;
+  } else if (pendingSingle) {
+    next = makePiece(SINGLE);
+    pendingSingle = false;
+  } else {
+    next = randomPiece();
+  }
   if (collide(current.shape, current.x, current.y)) {
     endGame();
   }
@@ -405,6 +437,7 @@ function init() {
   dropInterval = 1000;
   dropAccum = 0;
   pendingPower = false;
+  pendingSingle = false;
   nextPowerAt = POWERUP_EVERY;
   freezeLeft = 0;
   lastTime = performance.now();
