@@ -13,6 +13,7 @@ const COLORS = [
   '#e57373', // Z - red
   '#7e57c2', // J - deep purple
   '#ffb74d', // L - orange
+  '#cfd8dc', // 8 - wildcard (tinted blocks)
 ];
 
 const PIECES = [
@@ -28,6 +29,19 @@ const PIECES = [
 
 const LINE_SCORES = [0, 100, 300, 500, 800];
 
+// Power-ups: a special single-block piece appears every POWERUP_EVERY lines.
+const WILDCARD = 8;
+const POWERUP_EVERY = 5;
+const FREEZE_MS = 5000;
+const POWERUPS = {
+  bomb:      { name: 'Bomba',    icon: '💣', color: '#ef5350' },
+  lightning: { name: 'Rayo',     icon: '⚡', color: '#fdd835' },
+  tint:      { name: 'Tinte',    icon: '🎨', color: '#ab47bc' },
+  gravity:   { name: 'Gravedad', icon: '⬇️', color: '#8d6e63' },
+  freeze:    { name: 'Congelar', icon: '❄️', color: '#29b6f6' },
+};
+const POWERUP_KEYS = Object.keys(POWERUPS);
+
 const canvas = document.getElementById('board');
 const ctx = canvas.getContext('2d');
 const nextCanvas = document.getElementById('next-canvas');
@@ -35,6 +49,7 @@ const nextCtx = nextCanvas.getContext('2d');
 const scoreEl = document.getElementById('score');
 const linesEl = document.getElementById('lines');
 const levelEl = document.getElementById('level');
+const powerupEl = document.getElementById('powerup-status');
 const overlay = document.getElementById('overlay');
 const overlayTitle = document.getElementById('overlay-title');
 const overlayScore = document.getElementById('overlay-score');
@@ -44,6 +59,7 @@ const THEME_KEY = 'tetris-theme';
 let gridColor = '#22222e';
 
 let board, current, next, score, lines, level, paused, gameOver, lastTime, dropAccum, dropInterval, animId;
+let pendingPower, nextPowerAt, freezeLeft;
 
 function createBoard() {
   return Array.from({ length: ROWS }, () => new Array(COLS).fill(0));
@@ -53,6 +69,83 @@ function randomPiece() {
   const type = Math.floor(Math.random() * 7) + 1;
   const shape = PIECES[type].map(row => [...row]);
   return { type, shape, x: Math.floor(COLS / 2) - Math.floor(shape[0].length / 2), y: 0 };
+}
+
+function powerPiece() {
+  const power = POWERUP_KEYS[Math.floor(Math.random() * POWERUP_KEYS.length)];
+  const axis = Math.random() < 0.5 ? 'row' : 'col'; // only used by lightning
+  return { type: WILDCARD, power, axis, shape: [[WILDCARD]], x: Math.floor(COLS / 2), y: 0 };
+}
+
+function inBoard(r, c) {
+  return r >= 0 && r < ROWS && c >= 0 && c < COLS;
+}
+
+function destroyCell(r, c) {
+  if (inBoard(r, c) && board[r][c]) {
+    board[r][c] = 0;
+    score += 10;
+  }
+}
+
+function applyGravity() {
+  for (let c = 0; c < COLS; c++) {
+    let write = ROWS - 1;
+    for (let r = ROWS - 1; r >= 0; r--) {
+      if (board[r][c]) {
+        const v = board[r][c];
+        board[r][c] = 0;
+        board[write][c] = v;
+        write--;
+      }
+    }
+  }
+}
+
+function applyPowerup(p) {
+  const { x, y, power } = p;
+  switch (power) {
+    case 'bomb': // 3x3 area centered on the landing cell
+      for (let r = y - 1; r <= y + 1; r++)
+        for (let c = x - 1; c <= x + 1; c++) destroyCell(r, c);
+      break;
+    case 'lightning': // whole row or whole column
+      if (p.axis === 'row') for (let c = 0; c < COLS; c++) destroyCell(y, c);
+      else for (let r = 0; r < ROWS; r++) destroyCell(r, x);
+      break;
+    case 'tint': { // color under the piece (or most common) becomes wildcard
+      let target = inBoard(y + 1, x) ? board[y + 1][x] : 0;
+      if (!target || target === WILDCARD) {
+        const counts = new Array(WILDCARD + 1).fill(0);
+        for (const row of board) for (const v of row) if (v && v !== WILDCARD) counts[v]++;
+        const max = Math.max(...counts);
+        target = max ? counts.indexOf(max) : 0;
+      }
+      if (target)
+        for (let r = 0; r < ROWS; r++)
+          for (let c = 0; c < COLS; c++)
+            if (board[r][c] === target) board[r][c] = WILDCARD;
+      break;
+    }
+    case 'gravity':
+      applyGravity();
+      break;
+    case 'freeze':
+      freezeLeft = FREEZE_MS;
+      break;
+  }
+}
+
+function updatePowerupStatus() {
+  if (freezeLeft > 0) {
+    powerupEl.textContent = `❄️ Congelado ${(freezeLeft / 1000).toFixed(1)}s`;
+  } else if (next && next.power) {
+    const info = POWERUPS[next.power];
+    const extra = next.power === 'lightning' ? (next.axis === 'row' ? ' (fila)' : ' (columna)') : '';
+    powerupEl.textContent = `Siguiente: ${info.icon} ${info.name}${extra}`;
+  } else {
+    powerupEl.textContent = `Power-up en ${Math.max(0, nextPowerAt - lines)} líneas`;
+  }
 }
 
 function collide(shape, ox, oy) {
@@ -100,6 +193,7 @@ function clearLines() {
   let cleared = 0;
   for (let r = ROWS - 1; r >= 0; r--) {
     if (board[r].every(v => v !== 0)) {
+      score += board[r].filter(v => v === WILDCARD).length * 50 * level; // wildcard bonus
       board.splice(r, 1);
       board.unshift(new Array(COLS).fill(0));
       cleared++;
@@ -111,6 +205,10 @@ function clearLines() {
     score += (LINE_SCORES[cleared] || 0) * level;
     level = Math.floor(lines / 10) + 1;
     dropInterval = Math.max(100, 1000 - (level - 1) * 90);
+    if (lines >= nextPowerAt) {
+      pendingPower = true;
+      nextPowerAt = (Math.floor(lines / POWERUP_EVERY) + 1) * POWERUP_EVERY;
+    }
     updateHUD();
   }
 }
@@ -139,24 +237,41 @@ function softDrop() {
 }
 
 function lockPiece() {
-  merge();
+  if (current.power) applyPowerup(current);
+  else merge();
   clearLines();
   spawn();
 }
 
 function spawn() {
   current = next;
-  next = randomPiece();
+  next = pendingPower ? powerPiece() : randomPiece();
+  pendingPower = false;
   if (collide(current.shape, current.x, current.y)) {
     endGame();
   }
   drawNext();
+  updatePowerupStatus();
 }
 
 function updateHUD() {
   scoreEl.textContent = score.toLocaleString();
   linesEl.textContent = lines;
   levelEl.textContent = level;
+}
+
+function drawPowerBlock(context, x, y, piece, size, alpha) {
+  const info = POWERUPS[piece.power];
+  context.globalAlpha = alpha ?? 1;
+  context.fillStyle = info.color;
+  context.fillRect(x * size + 1, y * size + 1, size - 2, size - 2);
+  context.font = `${Math.floor(size * 0.6)}px sans-serif`;
+  context.textAlign = 'center';
+  context.textBaseline = 'middle';
+  context.fillStyle = '#fff';
+  const icon = piece.power === 'lightning' ? (piece.axis === 'row' ? '↔' : '↕') : info.icon;
+  context.fillText(icon, x * size + size / 2, y * size + size / 2 + 1);
+  context.globalAlpha = 1;
 }
 
 function drawBlock(context, x, y, colorIndex, size, alpha) {
@@ -201,13 +316,18 @@ function draw() {
   const gy = ghostY();
   for (let r = 0; r < current.shape.length; r++)
     for (let c = 0; c < current.shape[r].length; c++)
-      if (current.shape[r][c])
-        drawBlock(ctx, current.x + c, gy + r, current.shape[r][c], BLOCK, 0.2);
+      if (current.shape[r][c]) {
+        if (current.power) drawPowerBlock(ctx, current.x + c, gy + r, current, BLOCK, 0.3);
+        else drawBlock(ctx, current.x + c, gy + r, current.shape[r][c], BLOCK, 0.2);
+      }
 
   // current piece
   for (let r = 0; r < current.shape.length; r++)
     for (let c = 0; c < current.shape[r].length; c++)
-      drawBlock(ctx, current.x + c, current.y + r, current.shape[r][c], BLOCK);
+      if (current.shape[r][c]) {
+        if (current.power) drawPowerBlock(ctx, current.x + c, current.y + r, current, BLOCK);
+        else drawBlock(ctx, current.x + c, current.y + r, current.shape[r][c], BLOCK);
+      }
 }
 
 function drawNext() {
@@ -218,7 +338,10 @@ function drawNext() {
   const offY = Math.floor((4 - shape.length) / 2);
   for (let r = 0; r < shape.length; r++)
     for (let c = 0; c < shape[r].length; c++)
-      drawBlock(nextCtx, offX + c, offY + r, shape[r][c], NB);
+      if (shape[r][c]) {
+        if (next.power) drawPowerBlock(nextCtx, offX + c, offY + r, next, NB);
+        else drawBlock(nextCtx, offX + c, offY + r, shape[r][c], NB);
+      }
 }
 
 function endGame() {
@@ -247,7 +370,14 @@ function loop(ts) {
   if (gameOver || paused) return;
   const dt = ts - lastTime;
   lastTime = ts;
-  dropAccum += dt;
+  if (freezeLeft > 0) {
+    // Freeze power-up: gravity is suspended while the timer runs down.
+    freezeLeft = Math.max(0, freezeLeft - dt);
+    dropAccum = 0;
+    updatePowerupStatus();
+  } else {
+    dropAccum += dt;
+  }
   if (dropAccum >= dropInterval) {
     dropAccum = 0;
     if (!collide(current.shape, current.x, current.y + 1)) {
@@ -274,6 +404,9 @@ function init() {
   gameOver = false;
   dropInterval = 1000;
   dropAccum = 0;
+  pendingPower = false;
+  nextPowerAt = POWERUP_EVERY;
+  freezeLeft = 0;
   lastTime = performance.now();
   next = randomPiece();
   spawn();
