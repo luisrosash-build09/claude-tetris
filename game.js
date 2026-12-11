@@ -45,6 +45,11 @@ const RANDOM_SPECIALS = [9, 10, 11, 13];
 const SPECIAL_CHANCE = 0.12;
 
 const LINE_SCORES = [0, 100, 300, 500, 800];
+const TSPIN_SCORES = [400, 800, 1200, 1600]; // T-spin with 0..3 lines
+const B2B_MULT = 1.5;
+const PERFECT_CLEAR_BONUS = 2000;
+const EFFECT_MS = 1400;
+const FLASH_MS = 250;
 
 // Power-ups: a special single-block piece appears every POWERUP_EVERY lines.
 const WILDCARD = 8;
@@ -67,6 +72,7 @@ const scoreEl = document.getElementById('score');
 const linesEl = document.getElementById('lines');
 const levelEl = document.getElementById('level');
 const powerupEl = document.getElementById('powerup-status');
+const comboEl = document.getElementById('combo-status');
 const overlay = document.getElementById('overlay');
 const overlayTitle = document.getElementById('overlay-title');
 const overlayScore = document.getElementById('overlay-score');
@@ -77,6 +83,7 @@ let gridColor = '#22222e';
 
 let board, current, next, score, lines, level, paused, gameOver, lastTime, dropAccum, dropInterval, animId;
 let pendingPower, pendingSingle, nextPowerAt, freezeLeft;
+let combo, backToBack, lastWasRotate, effects, flashLeft, flashColor;
 
 function createBoard() {
   return Array.from({ length: ROWS }, () => new Array(COLS).fill(0));
@@ -172,6 +179,91 @@ function updatePowerupStatus() {
   }
 }
 
+// --- Combo feedback: sounds and floating text ---
+let audioCtx = null;
+function beep(freq, dur, delay = 0, type = 'square', vol = 0.06) {
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const t = audioCtx.currentTime + delay;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = type;
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(vol, t);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start(t);
+    osc.stop(t + dur);
+  } catch (e) {}
+}
+
+function playClearSound(cleared, comboStep, special) {
+  const base = 330 * Math.pow(1.0595, Math.min(comboStep, 12) * 2); // rises 2 semitones per combo step
+  for (let i = 0; i < Math.min(cleared, 4); i++) beep(base * Math.pow(1.25, i), 0.12, i * 0.06);
+  if (special) {
+    [1, 1.25, 1.5, 2].forEach((m, i) => beep(base * m * 2, 0.18, 0.25 + i * 0.07, 'triangle', 0.08));
+  }
+}
+
+function addEffect(text, color, size = 26) {
+  effects.push({ text, color, size, life: EFFECT_MS });
+}
+
+function flash(color) {
+  flashLeft = FLASH_MS;
+  flashColor = color;
+}
+
+function drawEffects() {
+  if (flashLeft > 0) {
+    ctx.globalAlpha = (flashLeft / FLASH_MS) * 0.35;
+    ctx.fillStyle = flashColor;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.globalAlpha = 1;
+  }
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  effects.forEach((ef, i) => {
+    const t = 1 - ef.life / EFFECT_MS; // 0 -> 1
+    const pop = t < 0.15 ? 0.6 + (t / 0.15) * 0.5 : 1.1 - Math.min(0.1, t - 0.15);
+    ctx.globalAlpha = Math.min(1, ef.life / 400);
+    ctx.font = `bold ${Math.round(ef.size * pop)}px sans-serif`;
+    const y = canvas.height * 0.35 + i * 34 - t * 40;
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = 'rgba(0,0,0,0.75)';
+    ctx.strokeText(ef.text, canvas.width / 2, y);
+    ctx.fillStyle = ef.color;
+    ctx.fillText(ef.text, canvas.width / 2, y);
+  });
+  ctx.globalAlpha = 1;
+}
+
+function updateEffects(dt) {
+  if (flashLeft > 0) flashLeft = Math.max(0, flashLeft - dt);
+  for (const ef of effects) ef.life -= dt;
+  effects = effects.filter(ef => ef.life > 0);
+}
+
+function updateComboStatus() {
+  const parts = [];
+  if (combo >= 2) parts.push(`Combo x${combo}`);
+  if (backToBack) parts.push('B2B');
+  comboEl.textContent = parts.join(' · ');
+}
+
+// T-spin: T piece, last action was a rotation, and at least 3 of the 4 diagonal corners are blocked.
+function isTSpin() {
+  if (current.type !== 3 || current.power || !lastWasRotate) return false;
+  const cx = current.x + 1, cy = current.y + 1;
+  let filled = 0;
+  for (const [dr, dc] of [[-1, -1], [-1, 1], [1, -1], [1, 1]]) {
+    const r = cy + dr, c = cx + dc;
+    if (c < 0 || c >= COLS || r >= ROWS || (r >= 0 && board[r][c])) filled++;
+  }
+  return filled >= 3;
+}
+
 function collide(shape, ox, oy) {
   for (let r = 0; r < shape.length; r++) {
     for (let c = 0; c < shape[r].length; c++) {
@@ -201,6 +293,7 @@ function tryRotate() {
     if (!collide(rotated, current.x + kick, current.y)) {
       current.shape = rotated;
       current.x += kick;
+      lastWasRotate = true;
       return;
     }
   }
@@ -213,7 +306,7 @@ function merge() {
         board[current.y + r][current.x + c] = current.shape[r][c];
 }
 
-function clearLines() {
+function clearLines(tspin) {
   let cleared = 0;
   for (let r = ROWS - 1; r >= 0; r--) {
     if (board[r].every(v => v !== 0)) {
@@ -224,18 +317,52 @@ function clearLines() {
       r++;
     }
   }
-  if (cleared) {
-    lines += cleared;
-    score += (LINE_SCORES[cleared] || 0) * level;
-    level = Math.floor(lines / 10) + 1;
-    dropInterval = Math.max(100, 1000 - (level - 1) * 90);
-    if (cleared >= 4) pendingSingle = true; // Tetris reward
-    if (lines >= nextPowerAt) {
-      pendingPower = true;
-      nextPowerAt = (Math.floor(lines / POWERUP_EVERY) + 1) * POWERUP_EVERY;
+  if (!cleared) {
+    if (tspin) { // T-spin with no lines: bonus only, combo chain untouched
+      score += TSPIN_SCORES[0] * level;
+      addEffect('T-SPIN', '#ba68c8');
+      flash('#ba68c8');
+      playClearSound(0, combo, true);
+      updateHUD();
+    } else {
+      combo = 0; // chain broken
+      updateComboStatus();
     }
-    updateHUD();
+    return;
   }
+
+  combo++;
+  const difficult = tspin || cleared >= 4;
+  let points = (tspin ? TSPIN_SCORES[Math.min(cleared, 3)] : (LINE_SCORES[cleared] || 0)) * level;
+  const b2b = difficult && backToBack;
+  if (b2b) points = Math.round(points * B2B_MULT);
+  if (difficult) backToBack = true;
+  else backToBack = false;
+  points *= combo; // consecutive clears: x1, x2, x3...
+  score += points;
+
+  lines += cleared;
+  level = Math.floor(lines / 10) + 1;
+  dropInterval = Math.max(100, 1000 - (level - 1) * 90);
+  if (cleared >= 4) pendingSingle = true; // Tetris reward
+  if (lines >= nextPowerAt) {
+    pendingPower = true;
+    nextPowerAt = (Math.floor(lines / POWERUP_EVERY) + 1) * POWERUP_EVERY;
+  }
+
+  const perfect = board.every(row => row.every(v => v === 0));
+  if (perfect) score += PERFECT_CLEAR_BONUS * level;
+
+  const names = ['', 'SINGLE', 'DOUBLE', 'TRIPLE'];
+  if (tspin) addEffect(`T-SPIN ${names[Math.min(cleared, 3)]}`, '#ba68c8');
+  else if (cleared >= 4) addEffect('TETRIS!', '#4dd0e1', 32);
+  if (b2b) addEffect('BACK-TO-BACK x1.5', '#ffd54f', 22);
+  if (combo >= 2) addEffect(`COMBO x${combo}`, '#ff8a65', 22 + Math.min(combo, 8) * 2);
+  if (perfect) addEffect(`PERFECT CLEAR! +${(PERFECT_CLEAR_BONUS * level).toLocaleString()}`, '#fff176', 24);
+  flash(perfect ? '#fff176' : tspin ? '#ba68c8' : combo >= 2 ? '#ff8a65' : '#ffffff');
+  playClearSound(cleared, combo - 1, tspin || b2b || perfect || combo >= 3);
+  updateComboStatus();
+  updateHUD();
 }
 
 function ghostY() {
@@ -247,6 +374,7 @@ function ghostY() {
 function hardDrop() {
   const gy = ghostY();
   score += (gy - current.y) * 2;
+  if (gy !== current.y) lastWasRotate = false;
   current.y = gy;
   lockPiece();
 }
@@ -254,6 +382,7 @@ function hardDrop() {
 function softDrop() {
   if (!collide(current.shape, current.x, current.y + 1)) {
     current.y++;
+    lastWasRotate = false;
     score += 1;
     updateHUD();
   } else {
@@ -262,9 +391,14 @@ function softDrop() {
 }
 
 function lockPiece() {
+  let tspin = false;
   if (current.power) applyPowerup(current);
-  else merge();
-  clearLines();
+  else {
+    tspin = isTSpin();
+    merge();
+  }
+  lastWasRotate = false;
+  clearLines(tspin);
   spawn();
 }
 
@@ -360,6 +494,8 @@ function draw() {
         if (current.power) drawPowerBlock(ctx, current.x + c, current.y + r, current, BLOCK);
         else drawBlock(ctx, current.x + c, current.y + r, current.shape[r][c], BLOCK);
       }
+
+  drawEffects();
 }
 
 function drawNext() {
@@ -402,6 +538,7 @@ function loop(ts) {
   if (gameOver || paused) return;
   const dt = ts - lastTime;
   lastTime = ts;
+  updateEffects(dt);
   if (freezeLeft > 0) {
     // Freeze power-up: gravity is suspended while the timer runs down.
     freezeLeft = Math.max(0, freezeLeft - dt);
@@ -414,6 +551,7 @@ function loop(ts) {
     dropAccum = 0;
     if (!collide(current.shape, current.x, current.y + 1)) {
       current.y++;
+      lastWasRotate = false;
     } else {
       lockPiece();
       // endGame() ran inside this frame, so cancelAnimationFrame couldn't stop it: don't reschedule.
@@ -440,6 +578,13 @@ function init() {
   pendingSingle = false;
   nextPowerAt = POWERUP_EVERY;
   freezeLeft = 0;
+  combo = 0;
+  backToBack = false;
+  lastWasRotate = false;
+  effects = [];
+  flashLeft = 0;
+  flashColor = '#fff';
+  updateComboStatus();
   lastTime = performance.now();
   next = randomPiece();
   spawn();
@@ -454,10 +599,10 @@ document.addEventListener('keydown', e => {
   if (paused || gameOver) return;
   switch (e.code) {
     case 'ArrowLeft':
-      if (!collide(current.shape, current.x - 1, current.y)) current.x--;
+      if (!collide(current.shape, current.x - 1, current.y)) { current.x--; lastWasRotate = false; }
       break;
     case 'ArrowRight':
-      if (!collide(current.shape, current.x + 1, current.y)) current.x++;
+      if (!collide(current.shape, current.x + 1, current.y)) { current.x++; lastWasRotate = false; }
       break;
     case 'ArrowDown':
       softDrop();
