@@ -18,6 +18,8 @@ Three files; all game logic lives in `game.js` (single script, no modules, `'use
 - Pause/game-over cancel the animation frame (`cancelAnimationFrame(animId)`); unpausing restarts `loop` manually and resets `lastTime` to avoid a large dt.
 - Rotation: `rotateCW` plus simple horizontal kicks `[0,-1,1,-2,2]` in `tryRotate` (not SRS). There is no counter-clockwise rotation.
 
+- Scoring/combo lives in `clearLines(tspin)`: `combo` counts consecutive locks that cleared lines (multiplier = combo), `backToBack` tracks Tetris/T-spin chains (x1.5), perfect clear adds a flat bonus. T-spin = T piece + `lastWasRotate` + 3-corner rule, checked in `lockPiece` before `merge`. Floating text/flash are drawn by `drawEffects` inside `draw()`; sounds use WebAudio `beep` (no audio files).
+
 ## Conventions
 
 - README and UI text are in Spanish; code identifiers are in English.
