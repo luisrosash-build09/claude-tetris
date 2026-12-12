@@ -20,6 +20,8 @@ Three files; all game logic lives in `game.js` (single script, no modules, `'use
 
 - Scoring/combo lives in `clearLines(tspin)`: `combo` counts consecutive locks that cleared lines (multiplier = combo), `backToBack` tracks Tetris/T-spin chains (x1.5), perfect clear adds a flat bonus. T-spin = T piece + `lastWasRotate` + 3-corner rule, checked in `lockPiece` before `merge`. Floating text/flash are drawn by `drawEffects` inside `draw()`; sounds use WebAudio `beep` (no audio files).
 
+- Records: `localStorage` key `tetris-records` = `{ top: [{name, score, lines, level, date}] (max 5), bestCombo, maxLines }`; `loadRecords`/`saveRecords` wrap all access in try/catch and sanitize corrupt data. `maxCombo` is per-game state (reset in `init()`, updated where `combo++`). The game does NOT auto-start: at load `init()` runs, the loop is cancelled, `atStart = true` and `#start-screen` is shown; `init()` (Jugar button / Enter / Restart) hides it. `endGame()` calls `showGameOverRecords()`, which fills the extra `#records-box` inside `#overlay` (name form if the score makes the top 5). The `keydown` listener ignores INPUT/TEXTAREA targets. User names are rendered only via `textContent`. IDs added: `start-screen`, `start-records`, `start-btn`, `start-reset-btn`, `records-box`, `name-form`, `name-input`, `save-record-btn`, `game-records`, `reset-records-btn`.
+
 ## Conventions
 
 - README and UI text are in Spanish; code identifiers are in English.
