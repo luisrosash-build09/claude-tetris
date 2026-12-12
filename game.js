@@ -80,10 +80,27 @@ const restartBtn = document.getElementById('restart-btn');
 const themeToggle = document.getElementById('theme-toggle');
 const THEME_KEY = 'tetris-theme';
 let gridColor = '#22222e';
+const pauseMenu = document.getElementById('pause-menu');
+const pauseButtons = Array.from(pauseMenu.querySelectorAll('[data-menu-item]'));
+const controlsList = document.getElementById('pause-controls');
+const controlsBtn = document.getElementById('pause-controls-btn');
+const startLevelSelect = document.getElementById('start-level');
+const START_LEVEL_KEY = 'tetris-start-level';
+const MAX_START_LEVEL = 15;
+const INPUT_LOCK_MS = 150;
+let startLevel = loadStartLevel(); // chosen in the pause menu; applies to the next game
+let gameStartLevel = 1;            // level the current game started at (floor for level-ups)
+let inputLockUntil = 0;
 
 let board, current, next, score, lines, level, paused, gameOver, lastTime, dropAccum, dropInterval, animId;
 let pendingPower, pendingSingle, nextPowerAt, freezeLeft;
 let combo, backToBack, lastWasRotate, effects, flashLeft, flashColor;
+
+function loadStartLevel() {
+  let v = 1;
+  try { v = parseInt(localStorage.getItem(START_LEVEL_KEY), 10); } catch (e) {}
+  return Number.isInteger(v) ? Math.min(MAX_START_LEVEL, Math.max(1, v)) : 1;
+}
 
 function createBoard() {
   return Array.from({ length: ROWS }, () => new Array(COLS).fill(0));
@@ -342,7 +359,7 @@ function clearLines(tspin) {
   score += points;
 
   lines += cleared;
-  level = Math.floor(lines / 10) + 1;
+  level = Math.max(gameStartLevel, Math.floor(lines / 10) + 1);
   dropInterval = Math.max(100, 1000 - (level - 1) * 90);
   if (cleared >= 4) pendingSingle = true; // Tetris reward
   if (lines >= nextPowerAt) {
@@ -524,14 +541,59 @@ function togglePause() {
   if (gameOver) return;
   paused = !paused;
   if (!paused) {
+    hidePauseMenu();
+    inputLockUntil = performance.now() + INPUT_LOCK_MS; // ignore held/accidental keys right after resuming
     lastTime = performance.now();
+    dropAccum = 0;
     loop(lastTime);
   } else {
     cancelAnimationFrame(animId);
-    overlayTitle.textContent = 'PAUSA';
-    overlayScore.textContent = '';
-    overlay.classList.remove('hidden');
+    showPauseMenu();
   }
+}
+
+function showPauseMenu() {
+  startLevelSelect.value = String(startLevel);
+  controlsList.classList.add('hidden');
+  controlsBtn.setAttribute('aria-expanded', 'false');
+  pauseMenu.classList.remove('hidden');
+  pauseButtons[0].focus();
+}
+
+function hidePauseMenu() {
+  pauseMenu.classList.add('hidden');
+  if (pauseMenu.contains(document.activeElement)) document.activeElement.blur();
+}
+
+function handlePauseMenuKey(e) {
+  const idx = pauseButtons.indexOf(document.activeElement);
+  switch (e.code) {
+    case 'ArrowDown':
+      pauseButtons[(idx + 1) % pauseButtons.length].focus();
+      break;
+    case 'ArrowUp':
+      pauseButtons[idx < 0 ? pauseButtons.length - 1 : (idx - 1 + pauseButtons.length) % pauseButtons.length].focus();
+      break;
+    case 'ArrowLeft':
+    case 'ArrowRight':
+      if (document.activeElement === startLevelSelect) {
+        const d = e.code === 'ArrowRight' ? 1 : -1;
+        startLevelSelect.value = String(Math.min(MAX_START_LEVEL, Math.max(1, startLevel + d)));
+        setStartLevel(startLevelSelect.value);
+      }
+      break;
+    case 'Enter':
+    case 'NumpadEnter':
+      if (idx >= 0 && document.activeElement !== startLevelSelect) document.activeElement.click();
+      break;
+  }
+}
+
+function setStartLevel(v) {
+  const n = parseInt(v, 10);
+  if (!Number.isInteger(n)) return;
+  startLevel = Math.min(MAX_START_LEVEL, Math.max(1, n));
+  try { localStorage.setItem(START_LEVEL_KEY, String(startLevel)); } catch (e) {}
 }
 
 function loop(ts) {
@@ -569,10 +631,11 @@ function init() {
   board = createBoard();
   score = 0;
   lines = 0;
-  level = 1;
+  gameStartLevel = startLevel;
+  level = gameStartLevel;
   paused = false;
   gameOver = false;
-  dropInterval = 1000;
+  dropInterval = Math.max(100, 1000 - (level - 1) * 90);
   dropAccum = 0;
   pendingPower = false;
   pendingSingle = false;
@@ -590,13 +653,20 @@ function init() {
   spawn();
   updateHUD();
   overlay.classList.add('hidden');
+  hidePauseMenu();
   cancelAnimationFrame(animId);
   animId = requestAnimationFrame(loop);
 }
 
 document.addEventListener('keydown', e => {
-  if (e.code === 'KeyP') { togglePause(); return; }
+  if (e.code === 'KeyP' || e.code === 'Escape') { e.preventDefault(); if (!e.repeat) togglePause(); return; }
+  if (paused && !gameOver) { // pause menu open: game keys are blocked
+    if (e.code.startsWith('Arrow') || e.code === 'Space' || e.code === 'Enter' || e.code === 'NumpadEnter') e.preventDefault();
+    handlePauseMenuKey(e);
+    return;
+  }
   if (paused || gameOver) return;
+  if (performance.now() < inputLockUntil) { if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault(); return; }
   switch (e.code) {
     case 'ArrowLeft':
       if (!collide(current.shape, current.x - 1, current.y)) { current.x--; lastWasRotate = false; }
@@ -620,6 +690,16 @@ document.addEventListener('keydown', e => {
 });
 
 restartBtn.addEventListener('click', init);
+
+document.getElementById('pause-resume').addEventListener('click', togglePause);
+document.getElementById('pause-restart').addEventListener('click', init);
+controlsBtn.addEventListener('click', () => {
+  const open = controlsList.classList.toggle('hidden') === false;
+  controlsBtn.setAttribute('aria-expanded', String(open));
+});
+startLevelSelect.addEventListener('change', () => setStartLevel(startLevelSelect.value));
+for (let i = 1; i <= MAX_START_LEVEL; i++) startLevelSelect.add(new Option(String(i), String(i)));
+startLevelSelect.value = String(startLevel);
 
 function applyTheme(theme) {
   document.documentElement.setAttribute('data-theme', theme);
