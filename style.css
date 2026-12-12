@@ -251,4 +251,20 @@ kbd {
   outline-offset: 2px;
 }
 
+#skin-select {
+  background: var(--board-bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 3px 6px;
+  font-size: 12px;
+  margin-right: 6px;
+}
+
+/* ---- Skins: el fondo del canvas sigue a la skin ---- */
+:root[data-skin="neon"] #board, :root[data-skin="neon"] #next-canvas { background: #000; }
+:root[data-skin="neon"] #board { box-shadow: 0 0 30px rgba(0, 240, 255, 0.35); }
+:root[data-skin="pastel"] #board, :root[data-skin="pastel"] #next-canvas { background: #fdf6f0; }
+:root[data-skin="pixel"] #board, :root[data-skin="pixel"] #next-canvas { background: #1d2b53; border-radius: 0; }
+
 .powerup-status { display:block; margin-top:8px; font-size:12px; min-height:2.4em; opacity:.85; }
