@@ -87,7 +87,7 @@ const SKINS = {
     bg: '#1d2b53',
     grid: '#2a3a6a',
     drawCell(context, px, py, size, color, alpha) {
-      const u = Math.max(2, Math.floor(size / 6)), o = Math.max(1, Math.floor(o)); // "pixel" unit and outline width
+      const u = Math.max(2, Math.floor(size / 6)), o = Math.max(1, Math.floor(u / 2)); // "pixel" unit and outline width
       context.globalAlpha = alpha ?? 1;
       context.fillStyle = color;
       context.fillRect(px, py, size, size);
